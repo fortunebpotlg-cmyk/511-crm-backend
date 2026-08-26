@@ -1,0 +1,538 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────
+
+enum Role {
+  FRONTER
+  VERIFIER
+  HR
+  ADMIN
+  SUPER_ADMIN
+  QC
+  MANAGER
+  OUTSOURCE_CENTRE
+}
+
+enum LeadStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  HALF_DAY
+  LATE
+}
+
+enum DockStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum DockType {
+  HR
+  QC
+}
+
+enum AuditAction {
+  INSERT
+  UPDATE
+  DELETE
+}
+
+enum PresenceStatus {
+  ONLINE
+  AWAY
+  OFFLINE
+}
+
+// ─── Users & Employees ──────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  username     String   @unique
+  email        String?
+  passwordHash String   @map("password_hash")
+  role         Role
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  employee          Employee?
+  leadsAsFronter    Lead[]            @relation("FronterLeads")
+  leadsAsVerifier   Lead[]            @relation("VerifierLeads")
+  docksCreated      Dock[]            @relation("DockCreator")
+  docksApproved     Dock[]            @relation("DockApprover")
+  docksHrApproved   Dock[]            @relation("DockHrApprover")
+  docksFronterApproved Dock[]         @relation("DockFronterApprover")
+  qcRemarks         QcRemark[]
+  qcAgentReviews    QcAgentReview[]   @relation("QcAgentReviewsBy")
+  qcAgentReviewsReceived QcAgentReview[] @relation("QcAgentReviewsOn")
+  payrollRunsCalculated PayrollRun[]  @relation("PayrollCalculator")
+  notifications     Notification[]
+  conversationParticipants ConversationParticipant[]
+  sentMessages      ChatMessage[]
+  chatReactions     ChatReaction[]
+  chatPresence      ChatPresence?
+  conversationsCreated Conversation[]
+  leaveReviewed     LeaveRequest[]    @relation("LeaveReviewer")
+  scheduledReportsCreated ScheduledReport[] @relation("ScheduledReportCreator")
+  tasksCreated      Task[]            @relation("TaskCreator")
+  tasksAssigned     Task[]            @relation("TaskAssignee")
+
+  @@map("users")
+}
+
+model Employee {
+  id              String   @id @default(cuid())
+  userId          String   @unique @map("user_id")
+  user            User     @relation(fields: [userId], references: [id])
+  baseSalary      Decimal  @map("base_salary") @db.Decimal(12, 2)
+  attendanceBonus Decimal  @map("attendance_bonus") @db.Decimal(12, 2)
+  phone           String?
+  joiningDate     DateTime? @map("joining_date")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  attendance      Attendance[]
+  docks           Dock[]
+  payrollRuns     PayrollRun[]
+  campaignAssignments CampaignAssignment[]
+  leaveRequests   LeaveRequest[]
+  campaignTargets CampaignTarget[]
+
+  @@map("employees")
+}
+
+// ─── Campaigns ──────────────────────────────────────────
+
+model Campaign {
+  id              String   @id @default(cuid())
+  name            String
+  description     String?
+  isActive        Boolean  @default(true) @map("is_active")
+  bufferThreshold Int      @map("buffer_threshold") // seconds
+  hasVerifier     Boolean  @default(true) @map("has_verifier")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  formFields      CampaignFormField[]
+  assignments     CampaignAssignment[]
+  leads           Lead[]
+  bonusConfigs    BonusConfig[]
+  qcAgentReviews  QcAgentReview[]
+  targets         CampaignTarget[]
+  tasks           Task[]
+
+  @@map("campaigns")
+}
+
+model CampaignFormField {
+  id          String @id @default(cuid())
+  campaignId  String @map("campaign_id")
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  fieldKey    String @map("field_key")
+  fieldLabel  String @map("field_label")
+  fieldType   String @map("field_type") // text, number, select, date, etc.
+  fieldOptions Json? @map("field_options")
+  required    Boolean @default(false)
+  sortOrder   Int    @map("sort_order")
+  visibleTo   String @default("Both") // "Fronter" | "Verifier" | "Both"
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([campaignId, fieldKey])
+  @@map("campaign_form_fields")
+}
+
+model CampaignAssignment {
+  id         String   @id @default(cuid())
+  campaignId String   @map("campaign_id")
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  employeeId String   @map("employee_id")
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([campaignId, employeeId])
+  @@map("campaign_assignments")
+}
+
+// ─── Leads ──────────────────────────────────────────────
+
+model Lead {
+  id          String     @id @default(cuid())
+  fronterId   String?    @map("fronter_id")
+  fronter     User?      @relation("FronterLeads", fields: [fronterId], references: [id])
+  verifierId  String?    @map("verifier_id")
+  verifier    User?      @relation("VerifierLeads", fields: [verifierId], references: [id])
+  campaignId  String     @map("campaign_id")
+  campaign    Campaign   @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  phone       String
+  clientName  String     @map("client_name")
+  state       String?
+  zip         String?
+  ssnMedicare String?    @map("ssn_medicare")
+  bufferTime  Int?       @map("buffer_time") // seconds
+  status      LeadStatus @default(PENDING)
+  formData    Json?      @map("form_data")
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  qcRemarks   QcRemark[]
+
+  @@index([campaignId, phone, status])
+  @@index([fronterId, status])
+  @@index([verifierId, status])
+  @@index([createdAt])
+  @@map("leads")
+}
+
+// ─── Attendance ─────────────────────────────────────────
+
+model Attendance {
+  id         String           @id @default(cuid())
+  employeeId String           @map("employee_id")
+  employee   Employee         @relation(fields: [employeeId], references: [id])
+  date       DateTime         @db.Date
+  status     AttendanceStatus
+
+  @@unique([employeeId, date])
+  @@index([date])
+  @@map("attendance")
+}
+
+// ─── Docks ──────────────────────────────────────────────
+
+model Dock {
+  id                    String    @id @default(cuid())
+  employeeId            String    @map("employee_id")
+  employee              Employee  @relation(fields: [employeeId], references: [id])
+  createdById           String    @map("created_by_id")
+  createdBy             User      @relation("DockCreator", fields: [createdById], references: [id])
+  amount                Decimal   @db.Decimal(12, 2)
+  reason                String
+  status                DockStatus @default(PENDING)
+  dockType              DockType   @map("dock_type")
+  employeeAcknowledged  Boolean   @default(false) @map("employee_acknowledged")
+  acknowledgedAt        DateTime? @map("acknowledged_at")
+  approvedById          String?   @map("approved_by_id")
+  approvedBy            User?     @relation("DockApprover", fields: [approvedById], references: [id])
+  approvedAt            DateTime? @map("approved_at")
+  hrApprovedById        String?   @map("hr_approved_by_id")
+  hrApprovedBy          User?     @relation("DockHrApprover", fields: [hrApprovedById], references: [id])
+  hrApprovedAt          DateTime? @map("hr_approved_at")
+  fronterApprovedById   String?   @map("fronter_approved_by_id")
+  fronterApprovedBy     User?     @relation("DockFronterApprover", fields: [fronterApprovedById], references: [id])
+  fronterApprovedAt     DateTime? @map("fronter_approved_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+
+  @@index([employeeId, status])
+  @@index([createdAt])
+  @@map("docks")
+}
+
+// ─── QC ─────────────────────────────────────────────────
+
+model QcRemark {
+  id          String   @id @default(cuid())
+  leadId      String   @map("lead_id")
+  lead        Lead     @relation(fields: [leadId], references: [id])
+  qcUserId    String   @map("qc_user_id")
+  qcUser      User     @relation(fields: [qcUserId], references: [id])
+  rating      Int      // 1-5
+  remarkText  String?  @map("remark_text")
+  recordingUrl String? @map("recording_url")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([leadId, qcUserId])
+  @@map("qc_remarks")
+}
+
+model QcAgentReview {
+  id           String   @id @default(cuid())
+  agentUserId  String   @map("agent_user_id")
+  agentUser    User     @relation("QcAgentReviewsOn", fields: [agentUserId], references: [id])
+  qcUserId     String   @map("qc_user_id")
+  qcUser       User     @relation("QcAgentReviewsBy", fields: [qcUserId], references: [id])
+  campaignId   String?  @map("campaign_id")
+  campaign     Campaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  rating       Int      // 1-5
+  remarks      String?
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@unique([agentUserId, qcUserId, campaignId])
+  @@map("qc_agent_reviews")
+}
+
+// ─── Payroll ────────────────────────────────────────────
+
+model BonusConfig {
+  id         String   @id @default(cuid())
+  tierName   String   @map("tier_name")
+  minLeads   Int      @map("min_leads")
+  maxLeads   Int?     @map("max_leads")
+  amount     Decimal  @db.Decimal(12, 2)
+  campaignId String?  @map("campaign_id")
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("bonus_config")
+}
+
+model PayrollRun {
+  id                  String   @id @default(cuid())
+  employeeId          String   @map("employee_id")
+  employee            Employee @relation(fields: [employeeId], references: [id])
+  month               Int
+  year                Int
+  baseSalary          Decimal  @map("base_salary") @db.Decimal(12, 2)
+  attendanceDeduction Decimal  @map("attendance_deduction") @db.Decimal(12, 2)
+  dockDeduction       Decimal  @map("dock_deduction") @db.Decimal(12, 2)
+  attendanceBonus     Decimal  @map("attendance_bonus") @db.Decimal(12, 2)
+  leadBonusTier       String?  @map("lead_bonus_tier")
+  leadBonusAmount     Decimal  @map("lead_bonus_amount") @db.Decimal(12, 2)
+  netSalary           Decimal  @map("net_salary") @db.Decimal(12, 2)
+  calculatedById      String   @map("calculated_by_id")
+  calculatedBy        User     @relation("PayrollCalculator", fields: [calculatedById], references: [id])
+  calculatedAt        DateTime @default(now()) @map("calculated_at")
+
+  @@unique([employeeId, month, year])
+  @@index([month, year])
+  @@map("payroll_runs")
+}
+
+// ─── Notifications ──────────────────────────────────────
+
+model Notification {
+  id            String   @id @default(cuid())
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id])
+  title         String
+  message       String
+  type          String
+  isRead        Boolean  @default(false) @map("is_read")
+  referenceType String?  @map("reference_type")
+  referenceId   String?  @map("reference_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
+
+// ─── Audit Log ──────────────────────────────────────────
+
+model AuditLog {
+  id              String      @id @default(cuid())
+  tableName       String      @map("table_name")
+  recordId        String      @map("record_id")
+  action          AuditAction
+  oldData         Json?       @map("old_data")
+  newData         Json?       @map("new_data")
+  userId          String?     @map("user_id")
+  username        String?
+  impersonatorId  String?     @map("impersonator_id")
+  createdAt       DateTime    @default(now()) @map("created_at")
+
+  @@index([tableName, recordId])
+  @@index([userId])
+  @@map("audit_log")
+}
+
+// ─── System Config ──────────────────────────────────────
+
+model SystemConfig {
+  id          String @id @default(cuid())
+  configKey   String @unique @map("config_key")
+  configValue String @map("config_value")
+  configType  String @default("string") @map("config_type")
+  category    String?
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("system_config")
+}
+
+// ─── Chat (Conversation-based) ─────────────────────────
+
+model Conversation {
+  id          String   @id @default(cuid())
+  createdById String   @map("created_by_id")
+  createdBy   User     @relation(fields: [createdById], references: [id])
+  title       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  participants ConversationParticipant[]
+  messages     ChatMessage[]
+
+  @@map("conversations")
+}
+
+model ConversationParticipant {
+  id             String       @id @default(cuid())
+  conversationId String       @map("conversation_id")
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+  user           User         @relation(fields: [userId], references: [id])
+  joinedAt       DateTime     @default(now()) @map("joined_at")
+  lastReadAt     DateTime?    @map("last_read_at")
+
+  @@unique([conversationId, userId])
+  @@map("conversation_participants")
+}
+
+model ChatMessage {
+  id             String   @id @default(cuid())
+  conversationId String   @map("conversation_id")
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String   @map("sender_id")
+  sender         User     @relation(fields: [senderId], references: [id])
+  message        String
+  replyToId      String?  @map("reply_to_id")
+  isEdited       Boolean  @default(false) @map("is_edited")
+  isDeleted      Boolean  @default(false) @map("is_deleted")
+  editedAt       DateTime? @map("edited_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  replyTo    ChatMessage? @relation("ReplyTo", fields: [replyToId], references: [id])
+  replies    ChatMessage[] @relation("ReplyTo")
+  reactions  ChatReaction[]
+
+  @@index([conversationId, createdAt])
+  @@map("chat_messages")
+}
+
+model ChatReaction {
+  id        String @id @default(cuid())
+  messageId String @map("message_id")
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  userId    String @map("user_id")
+  user      User   @relation(fields: [userId], references: [id])
+  emoji     String
+
+  @@unique([messageId, userId, emoji])
+  @@map("chat_reactions")
+}
+
+model ChatPresence {
+  userId     String         @id @map("user_id")
+  user       User           @relation(fields: [userId], references: [id])
+  status     PresenceStatus @default(OFFLINE)
+  lastSeenAt DateTime       @default(now()) @map("last_seen_at")
+
+  @@map("chat_presence")
+}
+
+// ─── Leave Management ────────────────────────────────────
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum LeaveType {
+  SICK
+  PERSONAL
+  ANNUAL
+  UNPAID
+  OTHER
+}
+
+model LeaveRequest {
+  id          String      @id @default(cuid())
+  employeeId  String      @map("employee_id")
+  employee    Employee    @relation(fields: [employeeId], references: [id])
+  type        LeaveType
+  startDate   DateTime    @map("start_date") @db.Date
+  endDate     DateTime    @map("end_date") @db.Date
+  reason      String
+  status      LeaveStatus @default(PENDING)
+  reviewedById String?   @map("reviewed_by_id")
+  reviewedBy   User?     @relation("LeaveReviewer", fields: [reviewedById], references: [id])
+  reviewedAt   DateTime? @map("reviewed_at")
+  reviewNote   String?   @map("review_note")
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  @@index([employeeId, status])
+  @@map("leave_requests")
+}
+
+// ─── Targets / Quotas ────────────────────────────────────
+
+model CampaignTarget {
+  id          String   @id @default(cuid())
+  campaignId  String   @map("campaign_id")
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  employeeId  String?  @map("employee_id")
+  employee    Employee? @relation(fields: [employeeId], references: [id])
+  period      String   // "YYYY-MM" for monthly, "YYYY-Www" for weekly
+  targetLeads Int      @map("target_leads")
+  actualLeads Int      @default(0) @map("actual_leads")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([campaignId, employeeId, period])
+  @@map("campaign_targets")
+}
+
+// ─── Tasks ───────────────────────────────────────────────
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+model Task {
+  id             String     @id @default(cuid())
+  title          String
+  description    String?
+  status         TaskStatus @default(TODO)
+  priority       TaskPriority @default(MEDIUM)
+  createdById    String     @map("created_by_id")
+  createdBy      User       @relation("TaskCreator", fields: [createdById], references: [id])
+  assignedToId   String?    @map("assigned_to_id")
+  assignedTo     User?      @relation("TaskAssignee", fields: [assignedToId], references: [id])
+  campaignId     String?    @map("campaign_id")
+  campaign       Campaign?  @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  dueDate        DateTime?  @map("due_date")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  @@index([assignedToId, status])
+  @@index([createdById])
+  @@map("tasks")
+}
+
+// ─── Scheduled Reports ───────────────────────────────────
+
+model ScheduledReport {
+  id            String   @id @default(cuid())
+  name          String
+  reportType    String   @map("report_type") // "performance", "attendance", "qc-reviews", "payroll-history"
+  frequency     String   // "daily", "weekly", "monthly"
+  recipientIds  Json     @map("recipient_ids") // array of user IDs
+  isActive      Boolean  @default(true) @map("is_active")
+  lastSentAt    DateTime? @map("last_sent_at")
+  createdById   String   @map("created_by_id")
+  createdBy     User     @relation("ScheduledReportCreator", fields: [createdById], references: [id])
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("scheduled_reports")
+}
